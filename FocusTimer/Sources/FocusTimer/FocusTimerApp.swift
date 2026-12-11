@@ -37,13 +37,17 @@ struct FocusTimerApp: App {
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
 
-    // '자리 비움'이 이만큼 이어지면 자동 종료 (5분)
-    // 화면보호기 / 화면 잠금 / 디스플레이 꺼짐 — 셋 다 같은 규칙으로 처리해요.
-    static let awayAutoStopDelay: TimeInterval = 300
+    // 화면보호기 / 화면 잠금 / 디스플레이 꺼짐(뚜껑 닫힘)이 감지되면 '자리 비움'.
+    // 바로 끄지 않고 5분(awayGrace)까지는 계속 측정해요(잠깐 자리 비움·생각 중 보호).
+    //  - 그 안에 돌아오면 계속 측정.
+    //  - 5분이 지나면 '자리 비운 시점 + 5분'까지만 인정하고 멈춰요.
+    //  - 뚜껑을 닫아 잠들면 5분 타이머가 못 도므로, 깨어났을 때 경과시간을 보고
+    //    5분을 넘겼으면 그 5분까지만 인정하고 멈춰요(잠든 시간 과다기록 방지).
+    static let awayGrace: TimeInterval = 300         // 자리 비움 허용 5분
 
     private var awayReasons: Set<String> = []        // 지금 '자리 비움' 상태인 이유들
     private var awayStart: Date?                      // 처음 자리 비운 시각
-    private var autoStopItem: DispatchWorkItem?       // 5분 뒤 자동종료 예약
+    private var autoStopItem: DispatchWorkItem?       // 5분 뒤 자동 정지 예약(깨어 있을 때용)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -98,41 +102,54 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 측정 중이었다면 지금까지의 구간을 저장하고 끝내요. (멈춤 상태면 아무 일 없음)
     func applicationWillTerminate(_ notification: Notification) {
         TimeTracker.shared.stop()
+        TimeTracker.shared.flushNotesNow()   // 디바운스 대기 중인 메모 확실히 저장
     }
 
-    // ── 자리 비움 → 5분 → 자동 종료 ────────────────────────
-    // 화면보호기/잠금/디스플레이 꺼짐 중 하나라도 켜지면 '자리 비움' 시작.
-    // 5분 안에 (모든 이유가) 풀리면 취소, 5분 넘게 이어지면 측정을 자동 종료해요.
+    // ── 자리 비움 → 5분 유예 후 자동 정지 ──────────────────
     private func goAway(_ reason: String) {
         let wasHome = awayReasons.isEmpty
         awayReasons.insert(reason)
-        guard wasHome else { return }          // 이미 비운 상태면 타이머 유지(처음 비운 시각 기준)
+        guard wasHome else { return }          // 이미 비운 상태면 '처음 비운 시각' 유지
         awayStart = Date()
-        FocusCheck.shared.setAway(true)        // 자리 비운 동안엔 집중 확인을 멈춰요
+        FocusCheck.shared.setAway(true)        // 자리 비운 동안엔 집중 확인도 멈춰요
+        // 깨어 있는 경우(화면보호기)용: 5분 뒤 자동 정지 예약.
         let item = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated { self?.autoStopIfStillAway() }
+            MainActor.assumeIsolated { self?.autoStopAfterGrace() }
         }
         autoStopItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.awayAutoStopDelay, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.awayGrace, execute: item)
     }
 
     private func comeBack(_ reason: String) {
         awayReasons.remove(reason)
         guard awayReasons.isEmpty else { return }   // 다른 이유가 남아 있으면 계속 비운 상태
-        autoStopItem?.cancel()                      // 다 돌아왔으면 자동종료 취소
-        autoStopItem = nil
+        autoStopItem?.cancel(); autoStopItem = nil
+        // 뚜껑을 닫아 잠들었던 경우: 타이머가 못 돌았으니, 깨어난 지금 경과시간으로 판정.
+        if let start = awayStart, TimeTracker.shared.isRunning,
+           Date().timeIntervalSince(start) > Self.awayGrace {
+            TimeTracker.shared.stop(at: start.addingTimeInterval(Self.awayGrace))  // 5분까지만 인정
+            postAutoStopNotice()
+        }
+        // 5분 안에 돌아왔으면 그냥 계속 측정(끄지 않음).
         awayStart = nil
         FocusCheck.shared.setAway(false)            // 돌아왔으니 집중 확인 재개
     }
 
-    private func autoStopIfStillAway() {
+    // 5분 유예가 지나도 계속 자리 비움(깨어 있는 화면보호기) → '비운 시점 + 5분'까지 인정하고 멈춤.
+    private func autoStopAfterGrace() {
         autoStopItem = nil
-        // 측정 중일 때만, 끝 시각은 '처음 자리 비운 순간'으로 되돌려요(그 5분은 작업 아님).
+        guard let start = awayStart else { return }
         if TimeTracker.shared.isRunning {
-            TimeTracker.shared.stop(at: awayStart)
+            TimeTracker.shared.stop(at: start.addingTimeInterval(Self.awayGrace))
+            postAutoStopNotice()
         }
-        awayReasons.removeAll()
         awayStart = nil
+    }
+
+    private func postAutoStopNotice() {
+        Notifier.post(title: "⏸️ 측정 자동 정지",
+                      body: "자리 비움이 5분 넘게 이어져 측정을 멈췄어요(자리 비운 시점 + 5분까지 인정). 끝 시간은 대시보드의 ‘가장 최근 기록’에서 조절할 수 있어요.",
+                      sound: false)
     }
 }
 

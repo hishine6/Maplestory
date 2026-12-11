@@ -29,6 +29,11 @@ struct DashboardView: View {
     @State private var anchor: Date = Date()    // 지금 보고 있는 날짜
     @State private var showAchievements = true  // 업적 페이지 펼침/접힘(페이지라 기본 펼침)
     @State private var showDatePicker = false   // 달력 점프 팝오버 표시 여부
+    // 구간 직접 추가(수기) 폼
+    @State private var showManualAdd = false
+    @State private var manualStart = Date()
+    @State private var manualEnd = Date()
+    @State private var manualNote = ""
 
     private let cal = Calendar.current
 
@@ -74,10 +79,12 @@ struct DashboardView: View {
             ScrollView {
                 VStack(spacing: 18) {
                     goalCard
+                    notesCard
                     clockCard
                     mapCard
                     summaryCards
                     heatmapCard
+                    focusPatternCard
                     sessionListCard
                 }
                 .padding(20)
@@ -165,7 +172,8 @@ struct DashboardView: View {
                 // 날짜 앞뒤 이동 (하루 단위) + 달력으로 원하는 날짜 점프
                 HStack(spacing: 4) {
                     Button { shift(-1) } label: { Image(systemName: "chevron.left") }
-                    Button("오늘") { anchor = Date() }.font(.caption)
+                        .help("이전 날")
+                    Button("오늘") { anchor = Date() }.font(.caption).help("오늘로 이동")
                     // 달력 아이콘 → 그래프형 달력으로 아무 날짜나 한 번에 점프
                     Button { showDatePicker = true } label: { Image(systemName: "calendar") }
                         .popover(isPresented: $showDatePicker, arrowEdge: .bottom) {
@@ -182,7 +190,9 @@ struct DashboardView: View {
                         }
                         // 날짜를 고르면(=anchor 변경) 팝오버는 자동으로 닫혀요.
                         .onChange(of: anchor) { _, _ in showDatePicker = false }
+                        .help("달력으로 다른 날짜 선택")
                     Button { shift(1) } label: { Image(systemName: "chevron.right") }
+                        .help("다음 날")
                 }
                 .buttonStyle(.bordered)
             }
@@ -265,6 +275,25 @@ struct DashboardView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     }
+                    // 측정 못 한 시간을 수기로 추가
+                    Button {
+                        // 기본값: 오늘 마지막으로 끝낸 시각 ~ 지금 (그 사이 회의 등)
+                        let now = tracker.now
+                        if let lastEnd = tracker.mostRecentSession?.end,
+                           lastEnd < now, cal.isDateInToday(lastEnd) {
+                            manualStart = lastEnd
+                        } else {
+                            manualStart = now.addingTimeInterval(-3600)
+                        }
+                        manualEnd = now
+                        manualNote = ""
+                        showManualAdd = true
+                    } label: {
+                        Label("직접 추가", systemImage: "plus.circle").font(.caption)
+                    }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .help("측정 못 한 시간을 수기로 추가 (시작·끝·사유)")
+                    .popover(isPresented: $showManualAdd, arrowEdge: .bottom) { manualAddForm }
                 }
 
                 if list.isEmpty {
@@ -291,6 +320,87 @@ struct DashboardView: View {
                 }
             }
         }
+    }
+
+    // 구간 직접 추가(수기) 입력 폼
+    private var manualAddForm: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("구간 직접 추가").font(.headline)
+            Text("측정 못 한 시간을 수기로 남겨요 (예: 회의·외근).")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("시작").font(.callout).frame(width: 34, alignment: .leading)
+                DatePicker("", selection: $manualStart, in: ...Date(),
+                           displayedComponents: [.date, .hourAndMinute])
+                    .labelsHidden()
+            }
+            HStack {
+                Text("끝").font(.callout).frame(width: 34, alignment: .leading)
+                DatePicker("", selection: $manualEnd, in: ...Date(),
+                           displayedComponents: [.date, .hourAndMinute])
+                    .labelsHidden()
+            }
+            TextField("사유 (예: 팀 회의, 외근)", text: $manualNote)
+                .textFieldStyle(.roundedBorder)
+
+            let valid = manualEnd > manualStart && manualEnd <= Date()
+            if valid {
+                Text("길이 \(Fmt.human(manualEnd.timeIntervalSince(manualStart)))")
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else {
+                Text(manualEnd <= manualStart ? "끝 시간이 시작보다 뒤여야 해요."
+                                              : "끝 시간은 지금 이전이어야 해요.")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
+
+            HStack {
+                Button("취소") { showManualAdd = false }
+                Spacer()
+                Button("추가") {
+                    tracker.addManual(start: manualStart, end: manualEnd, note: manualNote)
+                    showManualAdd = false
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!valid)
+            }
+        }
+        .frame(width: 300).padding(14)
+    }
+
+    // ====================================================
+    //  계획 메모 (오늘 할 일 / 이번 주 할 일) — Notion식 md 박스 2개
+    // ====================================================
+    private var notesCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("메모 · 할 일").font(.headline)
+                HStack(alignment: .top, spacing: 12) {
+                    noteBox(title: isToday ? "오늘 할 일" : "\(dayWord) 할 일",
+                            text: Binding(get: { tracker.dailyNote(for: anchor) },
+                                          set: { tracker.setDailyNote($0, for: anchor) }))
+                    noteBox(title: isCurrentWeek ? "이번 주 할 일" : "그 주 할 일",
+                            text: Binding(get: { tracker.weeklyNote(for: anchor) },
+                                          set: { tracker.setWeeklyNote($0, for: anchor) }))
+                }
+            }
+        }
+    }
+
+    private func noteBox(title: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption).fontWeight(.semibold).foregroundStyle(.secondary)
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.35))
+                if text.wrappedValue.isEmpty {
+                    Text("- 할 일 적기\n  Tab 들여쓰기 · - 글머리 · 1. 번호")
+                        .font(.system(size: 12)).foregroundStyle(.tertiary)
+                        .padding(8).allowsHitTesting(false)
+                }
+                MarkdownNoteEditor(text: text).padding(4)
+            }
+            .frame(minHeight: 150)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     // ====================================================
@@ -538,10 +648,12 @@ struct DashboardView: View {
                 Label("복구", systemImage: "arrow.uturn.backward").font(.caption)
             }
             .controlSize(.small)
+            .help("이 기록 되살리기")
             Button(role: .destructive) { tracker.purgeTrash(s.id) } label: {
                 Image(systemName: "trash")
             }
             .controlSize(.small)
+            .help("지금 영구 삭제 (복구 불가)")
         }
         .buttonStyle(.bordered)
         .padding(.vertical, 3)
@@ -585,6 +697,30 @@ struct DashboardView: View {
                 }
                 .disabled(!tracker.alertsEnabled)
                 .opacity(tracker.alertsEnabled ? 1 : 0.4)
+
+                Divider().padding(.vertical, 2)
+
+                // ── D-day (위젯에만 표시, 상단바엔 표시 안 함) ──
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("D-day (위젯에 표시)", systemImage: "flag.checkered").font(.callout)
+                    HStack {
+                        TextField("이름 (예: 시험, 발표)", text: $tracker.ddayLabel)
+                            .textFieldStyle(.roundedBorder)
+                        DatePicker("", selection: Binding(get: { tracker.ddayDate ?? Date() },
+                                                          set: { tracker.ddayDate = $0 }),
+                                   displayedComponents: .date)
+                            .labelsHidden()
+                        if tracker.ddayDate != nil {
+                            Button { tracker.ddayDate = nil; tracker.ddayLabel = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain).help("D-day 지우기")
+                        }
+                    }
+                    Text(tracker.ddayDisplay.map { "위젯에 “\($0)” 로 떠요 (상단바엔 표시 안 함)." }
+                         ?? "날짜를 고르면 위젯(메뉴바 클릭 화면)에 D-day가 떠요.")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                }
 
                 Divider().padding(.vertical, 2)
 
@@ -678,14 +814,56 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("최근 기록 히트맵").font(.headline)
                 HeatmapView(totals: tracker.dailyTotals(), goalSeconds: tracker.goalSeconds)
-                HStack(spacing: 6) {
-                    Text("적음").font(.caption2).foregroundStyle(.secondary)
-                    ForEach(0..<5, id: \.self) { i in
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(HeatmapView.color(intensity: Double(i) / 4))
-                            .frame(width: 11, height: 11)
+                heatLegend
+            }
+        }
+    }
+
+    // 히트맵 범례 (파랑 → 빨강 그라데이션 바). 안 한 칸은 빈 공간.
+    private var heatLegend: some View {
+        HStack(spacing: 6) {
+            Text("적음").font(.caption2).foregroundStyle(.secondary)
+            RoundedRectangle(cornerRadius: 3)
+                .fill(LinearGradient(
+                    colors: [0.05, 0.25, 0.45, 0.65, 0.85, 1.0].map { HeatmapView.color(intensity: $0) },
+                    startPoint: .leading, endPoint: .trailing))
+                .frame(width: 130, height: 11)
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(.quaternary, lineWidth: 0.5))
+            Text("많음").font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    // ====================================================
+    //  나의 집중 패턴 (시간대 × 요일 히트맵, 전체 기록 기준)
+    // ====================================================
+    private var focusPatternCard: some View {
+        let grid = tracker.hourWeekdayPattern()
+        let total = grid.reduce(0.0) { $0 + $1.reduce(0, +) }
+        let days = ["월", "화", "수", "목", "금", "토", "일"]
+        return Card {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("나의 집중 패턴").font(.headline)
+                if total < 60 {
+                    Text("아직 데이터가 부족해요. 며칠 기록하면 시간대·요일 패턴이 보여요.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity).padding(.vertical, 16)
+                } else {
+                    FocusPatternView(grid: grid)
+                    // 인사이트: 최고 요일 / 시간대 / 아침·저녁형
+                    let hourTotals = (0..<24).map { h in (0..<7).reduce(0.0) { $0 + grid[$1][h] } }
+                    let dayTotals = (0..<7).map { wd in grid[wd].reduce(0, +) }
+                    let peakHour = hourTotals.indices.max { hourTotals[$0] < hourTotals[$1] } ?? 0
+                    let peakDay = dayTotals.indices.max { dayTotals[$0] < dayTotals[$1] } ?? 0
+                    let morning = (5..<12).reduce(0.0) { $0 + hourTotals[$1] }
+                    let evening = (0..<5).reduce(0.0) { $0 + hourTotals[$1] }
+                                + (18..<24).reduce(0.0) { $0 + hourTotals[$1] }
+                    HStack(spacing: 14) {
+                        Label("\(days[peakDay])요일 최다", systemImage: "calendar").font(.caption)
+                        Label("\(peakHour)시대 최다", systemImage: "clock").font(.caption)
+                        Label(morning >= evening ? "아침형 🌅" : "저녁형 🌙", systemImage: "chart.bar.fill").font(.caption)
                     }
-                    Text("많음").font(.caption2).foregroundStyle(.secondary)
+                    .foregroundStyle(.secondary)
+                    heatLegend
                 }
             }
         }
@@ -772,6 +950,7 @@ private struct SessionRow: View {
     @State private var note: String = ""
     @State private var addingTag = false
     @State private var newTag = ""
+    @State private var showAdjust = false      // 끝 시간 조절 팝오버
 
     // 시작 시각/설명은 '오늘 것'만 수정 가능. 지난 날은 잠금.
     private var editable: Bool { tracker.isEditable(session) }
@@ -856,12 +1035,28 @@ private struct SessionRow: View {
             .frame(width: 24)
             .help(session.location?.name ?? "위치 없음")
 
+            // 가장 최근 기록이면 '끝 시간 조절' 버튼 (깜빡하고 안 멈췄을 때 되돌리기)
+            Group {
+                if tracker.mostRecentSession?.id == session.id {
+                    Button { showAdjust = true } label: {
+                        Image(systemName: "clock.arrow.circlepath").foregroundStyle(.blue)
+                    }
+                    .buttonStyle(.plain)
+                    .help("가장 최근 기록의 끝 시간 조절")
+                    .popover(isPresented: $showAdjust, arrowEdge: .bottom) { endAdjustPopover }
+                } else {
+                    Image(systemName: "clock.arrow.circlepath").foregroundStyle(.clear)
+                }
+            }
+            .frame(width: 20)
+
             // 맨 오른쪽: 오늘이면 삭제 버튼 (지난 날은 비활성)
             if editable {
                 Button { tracker.delete(session.id) } label: {
                     Image(systemName: "trash").foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .help("이 기록 삭제 (휴지통으로 — 7일 안에 복구 가능)")
             } else {
                 Image(systemName: "trash").foregroundStyle(.clear)   // 자리 맞춤
             }
@@ -869,6 +1064,35 @@ private struct SessionRow: View {
         .padding(.vertical, 5)
         .onAppear { note = session.note }
         .onChange(of: session.note) { _, newValue in note = newValue }
+    }
+
+    // 끝 시간 조절 팝오버 (가장 최근 기록 전용)
+    private var endBinding: Binding<Date> {
+        Binding(get: { session.end }, set: { tracker.adjustEnd(session.id, to: $0) })
+    }
+    private func shiftEnd(_ delta: TimeInterval) {
+        tracker.adjustEnd(session.id, to: session.end.addingTimeInterval(delta))
+    }
+    private var endAdjustPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("끝 시간 조절").font(.headline)
+            Text("깜빡하고 멈추지 않았다면, 이 기록의 끝 시간을 되돌리세요.\n시작 \(Fmt.hm(session.start)) ~ 지금 사이로 조절돼요.")
+                .font(.caption).foregroundStyle(.secondary)
+            DatePicker("", selection: endBinding, displayedComponents: .hourAndMinute)
+                .labelsHidden()
+                .datePickerStyle(.stepperField)
+            HStack(spacing: 6) {
+                Button("−5분") { shiftEnd(-300) }
+                Button("−1분") { shiftEnd(-60) }
+                Button("+1분") { shiftEnd(60) }
+                Button("지금으로") { tracker.adjustEnd(session.id, to: tracker.now) }
+            }
+            .buttonStyle(.bordered).controlSize(.small)
+            Text("현재 끝 \(Fmt.hm(session.end)) · 길이 \(Fmt.human(session.duration))")
+                .font(.caption2).foregroundStyle(.tertiary).monospacedDigit()
+        }
+        .padding(14)
+        .frame(width: 280)
     }
 }
 
@@ -920,6 +1144,41 @@ struct Card<Content: View>: View {
 
 // ── 히트맵(GitHub 잔디) ─────────────────────────────────────
 // 가로 = 주(週), 세로 = 요일. 칸 색이 진할수록 그날 많이 일한 거예요.
+// 시간대(0~23) × 요일(월~일) 집중 히트맵
+private struct FocusPatternView: View {
+    let grid: [[TimeInterval]]     // [7][24]
+    private let days = ["월", "화", "수", "목", "금", "토", "일"]
+    private let cell: CGFloat = 13
+
+    var body: some View {
+        let maxVal = max(1, grid.reduce(0.0) { max($0, $1.max() ?? 0) })
+        VStack(alignment: .leading, spacing: 2) {
+            // 시간 라벨 (0·6·12·18)
+            HStack(spacing: 2) {
+                Color.clear.frame(width: 20, height: 8)
+                ForEach(0..<24, id: \.self) { h in
+                    Text(h % 6 == 0 ? "\(h)" : "")
+                        .font(.system(size: 8)).foregroundStyle(.tertiary)
+                        .frame(width: cell, height: 8)
+                }
+            }
+            ForEach(0..<7, id: \.self) { wd in
+                HStack(spacing: 2) {
+                    Text(days[wd]).font(.system(size: 9)).foregroundStyle(.secondary)
+                        .frame(width: 20, alignment: .leading)
+                    ForEach(0..<24, id: \.self) { h in
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(HeatmapView.color(intensity: grid[wd][h] / maxVal))
+                            .frame(width: cell, height: cell)
+                            .help(grid[wd][h] > 0 ? "\(days[wd]) \(h)시 · \(Fmt.human(grid[wd][h]))"
+                                                  : "\(days[wd]) \(h)시")
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct HeatmapView: View {
     let totals: [Date: TimeInterval]   // 하루 시작시각 -> 그날 총 초
     let goalSeconds: Double
@@ -1074,11 +1333,12 @@ private struct HeatmapView: View {
         return labels
     }
 
-    // intensity: 0~1이면 초록 농도, 음수(-1)면 '기록 없음' 회색.
+    // intensity ≤ 0 → '기록 없음' = 빈 공간(투명).
+    // 0~1 → 파랑(적음) → 청록 → 초록 → 노랑 → 빨강(많음) 연속 그라데이션 (실제 heatmap 느낌).
     static func color(intensity: Double) -> Color {
-        if intensity < 0 { return Color.gray.opacity(0.15) }
-        let green = Color(red: 0.20, green: 0.74, blue: 0.45)
-        return green.opacity(0.25 + 0.75 * intensity)
+        if intensity <= 0 { return .clear }
+        let t = min(1, intensity)
+        return Color(hue: 0.62 * (1 - t), saturation: 0.92, brightness: 0.95)
     }
 }
 
@@ -1108,6 +1368,7 @@ private struct MapFocusToggle: View {
                 .foregroundStyle(focused ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary))
         }
         .buttonStyle(.plain)
+        .help("지도 줌·이동을 켜고 꺼요 (켜야 확대/이동 가능)")
         .padding(8)
     }
 }
@@ -1434,6 +1695,7 @@ private struct MapPageView: View {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .help("닫기")
                 }
                 if let name = session.location?.name {
                     Label(name, systemImage: "mappin.circle.fill")

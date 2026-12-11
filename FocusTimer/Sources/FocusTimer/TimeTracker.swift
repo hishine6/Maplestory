@@ -62,6 +62,47 @@ final class TimeTracker: ObservableObject {
         didSet { UserDefaults.standard.set(focusCheckIntervalMinutes, forKey: "focusCheckInterval") }
     }
 
+    // ── D-day (위젯에만 표시, 상단바엔 표시 안 함) ──────────
+    @Published var ddayLabel: String = "" {
+        didSet { UserDefaults.standard.set(ddayLabel, forKey: "ddayLabel") }
+    }
+    @Published var ddayDate: Date? {
+        didSet { UserDefaults.standard.set(ddayDate, forKey: "ddayDate") }
+    }
+    // 오늘 기준 D-표기 (D-DAY / D-7 / D+3). 설정 안 됐으면 nil.
+    var ddayText: String? {
+        guard let d = ddayDate else { return nil }
+        let cal = Calendar.current
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: now), to: cal.startOfDay(for: d)).day ?? 0
+        if days == 0 { return "D-DAY" }
+        return days > 0 ? "D-\(days)" : "D+\(-days)"
+    }
+    var ddayDisplay: String? {
+        guard let t = ddayText else { return nil }
+        let name = ddayLabel.trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? t : "\(name) \(t)"
+    }
+
+    // ── 계획 메모 (Notion식 md) — 날짜별 / 주별로 따로 저장 ──
+    @Published var dailyNotes: [String: String] = [:] { didSet { scheduleNotesSave() } }
+    @Published var weeklyNotes: [String: String] = [:] { didSet { scheduleNotesSave() } }
+    private var notesSaveItem: DispatchWorkItem?
+    // 키 입력마다 딕셔너리 통째 인코딩+저장은 무거움 → 0.6초 디바운스로 모아서 저장.
+    private func scheduleNotesSave() {
+        notesSaveItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.flushNotesNow() }
+        }
+        notesSaveItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: item)
+    }
+    // 대기 중인 메모를 즉시 디스크에 기록 (앱 종료 시 호출).
+    func flushNotesNow() {
+        notesSaveItem?.cancel(); notesSaveItem = nil
+        if let d = try? JSONEncoder().encode(dailyNotes) { UserDefaults.standard.set(d, forKey: "dailyNotes") }
+        if let d = try? JSONEncoder().encode(weeklyNotes) { UserDefaults.standard.set(d, forKey: "weeklyNotes") }
+    }
+
     // 1초마다 신호를 주는 타이머 (메뉴바 시간을 실시간으로 흐르게 함)
     private var ticker: AnyCancellable?
 
@@ -137,6 +178,12 @@ final class TimeTracker: ObservableObject {
         if let iv = UserDefaults.standard.object(forKey: "focusCheckInterval") as? Int {
             focusCheckIntervalMinutes = iv
         }
+        if let d = UserDefaults.standard.data(forKey: "dailyNotes"),
+           let m = try? JSONDecoder().decode([String: String].self, from: d) { dailyNotes = m }
+        if let d = UserDefaults.standard.data(forKey: "weeklyNotes"),
+           let m = try? JSONDecoder().decode([String: String].self, from: d) { weeklyNotes = m }
+        ddayLabel = UserDefaults.standard.string(forKey: "ddayLabel") ?? ""
+        ddayDate = UserDefaults.standard.object(forKey: "ddayDate") as? Date
         unlocked = Set(UserDefaults.standard.array(forKey: "unlockedAchievements") as? [String] ?? [])
 
         load()  // 앱 켜질 때 저장돼 있던 기록 불러오기
@@ -521,6 +568,87 @@ final class TimeTracker: ObservableObject {
     // → 정말로 남기는 기록이라는 느낌, 그리고 '오늘'에 집중하게 하려는 규칙이에요.
     func isEditable(_ session: WorkSession) -> Bool {
         Calendar.current.isDate(session.start, inSameDayAs: now)
+    }
+
+    // 가장 최근(끝난 시각이 가장 늦은) 기록.
+    var mostRecentSession: WorkSession? {
+        sessions.max { $0.end < $1.end }
+    }
+
+    // '가장 최근 기록'의 끝 시간만 조절해요. (깜빡하고 안 멈춰 과다 기록된 걸 되돌리기)
+    //  허용 범위: 시작 직후 ~ (지금 / 그날 자정 / 측정 중이면 그 시작) 중 가장 이른 값.
+    func adjustEnd(_ id: UUID, to newEnd: Date) {
+        guard mostRecentSession?.id == id,
+              let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
+        let s = sessions[idx]
+        let endOfDay = Calendar.current.dateInterval(of: .day, for: s.start)?.end ?? .distantFuture
+        var upper = min(now, endOfDay.addingTimeInterval(-1))   // 미래·다음날로는 못 넘김
+        if let rs = runningStart { upper = min(upper, rs) }     // 측정 중이면 그 구간과 안 겹치게
+        let lower = s.start.addingTimeInterval(1)
+        guard upper >= lower else { return }
+        let e = min(max(newEnd, lower), upper)
+        guard abs(e.timeIntervalSince(s.end)) >= 1 else { return }   // 변화 없으면 무시
+        sessions[idx].end = e
+        clearMergeUndo()
+        save()
+        refreshAchievements()
+    }
+
+    // 측정 못 한 시간을 '수기'로 한 구간 추가해요 (예: 회의로 노트북 자리를 비웠을 때).
+    // 시작<끝, 미래 시각은 지금으로 막아요. 1초 미만은 무시.
+    @discardableResult
+    func addManual(start: Date, end: Date, note: String, tags: [String] = []) -> Bool {
+        let e = min(end, Date())                   // 미래 방지
+        guard e > start, e.timeIntervalSince(start) >= 1 else { return false }
+        let session = WorkSession(
+            start: start, end: e,
+            note: note.trimmingCharacters(in: .whitespacesAndNewlines),
+            tags: tags, location: nil)
+        sessions.append(session)
+        clearMergeUndo()
+        save()
+        refreshAchievements()
+        return true
+    }
+
+    // ── 계획 메모 접근 (날짜/주별 키) ───────────────────────
+    private func noteDayKey(_ date: Date) -> String {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+    private func noteWeekKey(_ date: Date) -> String { noteDayKey(weekInterval(of: date).start) }
+
+    func dailyNote(for date: Date) -> String { dailyNotes[noteDayKey(date)] ?? "" }
+    func setDailyNote(_ text: String, for date: Date) {
+        let k = noteDayKey(date)
+        if text.isEmpty { dailyNotes[k] = nil } else { dailyNotes[k] = text }
+    }
+    func weeklyNote(for date: Date) -> String { weeklyNotes[noteWeekKey(date)] ?? "" }
+    func setWeeklyNote(_ text: String, for date: Date) {
+        let k = noteWeekKey(date)
+        if text.isEmpty { weeklyNotes[k] = nil } else { weeklyNotes[k] = text }
+    }
+
+    // ── 나의 집중 패턴: [요일(월=0…일=6)][시(0…23)] 총 작업 초 ──
+    // 전체 기록을 시(hour) 경계로 쪼개 각 칸에 누적해요.
+    func hourWeekdayPattern() -> [[TimeInterval]] {
+        var grid = Array(repeating: Array(repeating: 0.0, count: 24), count: 7)
+        let cal = Calendar.current
+        for s in sessions {
+            var cursor = s.start
+            while cursor < s.end {
+                guard let hourStart = cal.dateInterval(of: .hour, for: cursor)?.start,
+                      let nextHour = cal.date(byAdding: .hour, value: 1, to: hourStart) else { break }
+                let sliceEnd = min(nextHour, s.end)
+                let secs = sliceEnd.timeIntervalSince(cursor)
+                let comp = cal.dateComponents([.weekday, .hour], from: cursor)
+                let wd = (((comp.weekday ?? 1) + 5) % 7)   // 1=일 → 월=0 … 일=6
+                let hr = comp.hour ?? 0
+                if secs > 0 { grid[wd][hr] += secs }
+                cursor = sliceEnd
+            }
+        }
+        return grid
     }
 
     func updateNote(_ id: UUID, note: String) {

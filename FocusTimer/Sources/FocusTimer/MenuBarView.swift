@@ -14,6 +14,7 @@ struct MenuBarView: View {
     var body: some View {
         VStack(spacing: 0) {
             header        // 위: 큰 타이머
+            ddayBadge     // D-day (설정돼 있을 때만)
             goalBar       // 오늘 목표 진행바 + 스트릭
             controls      // 가운데: 카테고리/메모/시작버튼
             Divider().opacity(0.4)
@@ -52,6 +53,20 @@ struct MenuBarView: View {
         .frame(maxWidth: .infinity)
         .padding(.top, 18)
         .padding(.bottom, 14)
+    }
+
+    // ── D-day 배지 (설정에서 정한 D-day를 위젯에만 표시) ──────
+    @ViewBuilder private var ddayBadge: some View {
+        if let dday = tracker.ddayDisplay {
+            HStack(spacing: 6) {
+                Image(systemName: "flag.checkered")
+                Text(dday).fontWeight(.semibold)
+            }
+            .font(.caption)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(Capsule().fill(.quaternary.opacity(0.5)))
+            .padding(.bottom, 10)
+        }
     }
 
     private var headerGradient: LinearGradient {
@@ -97,16 +112,10 @@ struct MenuBarView: View {
         .padding(.bottom, 12)
     }
 
-    // ── 가운데: 설명 + 태그 + 시작/멈춤 ────────────────────
+    // ── 가운데: 태그 + 시작/멈춤 ──────────────────────────
     private var controls: some View {
         VStack(spacing: 10) {
-            // 1) 설명 입력칸 (태그와 분리)
-            TextField("무엇을 하고 있나요?", text: $tracker.draftNote)
-                .textFieldStyle(.plain)
-                .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.6)))
-
-            // 2) 태그 입력칸 (Enter로 추가, 공백/쉼표로 여러 개)
+            // 태그 입력칸 (Enter로 추가, 공백/쉼표로 여러 개)
             HStack(spacing: 6) {
                 Image(systemName: "number").font(.caption).foregroundStyle(.secondary)
                 TextField("태그 입력 후 Enter", text: $tagInput)
@@ -159,6 +168,7 @@ struct MenuBarView: View {
                         .font(.caption)
                 }
                 .buttonStyle(.bordered).controlSize(.small)
+                .help("지금 있는 위치를 이 기록에 붙여요")
 
                 if let loc = tracker.draftLocation {
                     Text("📍 " + (loc.name ?? "위치 기록됨"))
@@ -168,6 +178,7 @@ struct MenuBarView: View {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
                     }
                     .buttonStyle(.plain)
+                    .help("위치 지우기")
                 }
                 Spacer(minLength: 0)
             }
@@ -193,6 +204,7 @@ struct MenuBarView: View {
                 .contentShape(Rectangle())   // 빈 여백까지 전부 클릭 가능하게
             }
             .buttonStyle(.plain)
+            .help(tracker.isRunning ? "측정을 멈추고 이 구간을 저장해요" : "지금부터 작업 시간 측정을 시작해요")
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 14)
@@ -322,6 +334,7 @@ struct RemovableTagChip: View {
                 Image(systemName: "xmark").font(.system(size: 7, weight: .bold))
             }
             .buttonStyle(.plain)
+            .help("#\(tag) 빼기")
         }
         .padding(.leading, 8).padding(.trailing, 5).padding(.vertical, 4)
         .background(Capsule().fill(TagStyle.color(forTag: tag).opacity(0.85)))
@@ -352,6 +365,7 @@ struct QuickTagChip: View {
                 .foregroundStyle(active ? .white : .secondary)
         }
         .buttonStyle(.plain)
+        .help(active ? "#\(tag) 빼기" : "#\(tag) 추가")
     }
 }
 
