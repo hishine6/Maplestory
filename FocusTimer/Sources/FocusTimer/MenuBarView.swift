@@ -18,6 +18,8 @@ struct MenuBarView: View {
             goalBar       // 오늘 목표 진행바 + 스트릭
             controls      // 가운데: 카테고리/메모/시작버튼
             Divider().opacity(0.4)
+            planSection   // 오늘 계획표 (원형, 드래그로 칸 칠하기)
+            Divider().opacity(0.4)
             footer        // 아래: 오늘 누적 + 대시보드/종료
         }
         .frame(width: 320)
@@ -208,6 +210,19 @@ struct MenuBarView: View {
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 14)
+    }
+
+    // ── 오늘 계획표 (원형 24칸) ───────────────────────────
+    private var planSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("오늘 계획표")
+                .font(.caption).fontWeight(.semibold).foregroundStyle(.secondary)
+            PlanClockView(date: tracker.now, style: .compact)
+                .frame(maxWidth: .infinity)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
     }
 
     // ── 아래쪽: 오늘 누적 + 버튼들 ─────────────────────────

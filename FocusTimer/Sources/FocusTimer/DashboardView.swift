@@ -50,7 +50,7 @@ struct DashboardView: View {
             case .settings:     settingsPage
             }
         }
-        .frame(minWidth: 760, minHeight: 560)
+        .frame(minWidth: 860, minHeight: 560)
         .background(backgroundGradient)
         // 대시보드 창을 열 때마다 '오늘 + 대시보드 탭'으로 리셋 (이전에 다른 날로 옮겨놨어도).
         .onReceive(NotificationCenter.default.publisher(for: .dashboardDidOpen)) { _ in
@@ -78,8 +78,12 @@ struct DashboardView: View {
             topBar
             ScrollView {
                 VStack(spacing: 18) {
-                    goalCard
-                    notesCard
+                    // 목표 카드 옆에 계획표 — 두 카드 높이를 맞춰요
+                    HStack(alignment: .top, spacing: 18) {
+                        goalCard
+                        planCard.frame(width: 442)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                     clockCard
                     mapCard
                     summaryCards
@@ -368,39 +372,24 @@ struct DashboardView: View {
     }
 
     // ====================================================
-    //  계획 메모 (오늘 할 일 / 이번 주 할 일) — Notion식 md 박스 2개
+    //  하루 계획표 (원형 24칸 — 보고 있는 날짜 기준, 내일 계획도 미리 가능)
     // ====================================================
-    private var notesCard: some View {
+    private var planCard: some View {
         Card {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("메모 · 할 일").font(.headline)
-                HStack(alignment: .top, spacing: 12) {
-                    noteBox(title: isToday ? "오늘 할 일" : "\(dayWord) 할 일",
-                            text: Binding(get: { tracker.dailyNote(for: anchor) },
-                                          set: { tracker.setDailyNote($0, for: anchor) }))
-                    noteBox(title: isCurrentWeek ? "이번 주 할 일" : "그 주 할 일",
-                            text: Binding(get: { tracker.weeklyNote(for: anchor) },
-                                          set: { tracker.setWeeklyNote($0, for: anchor) }))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("\(dayWord) 계획표").font(.headline)
+                    Spacer()
+                    let h = tracker.plannedHours(on: anchor)
+                    if h > 0 {
+                        Text("계획 \(h)시간").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
+                PlanClockView(date: anchor, style: .regular)
+                    .frame(maxWidth: .infinity)
             }
+            .frame(maxHeight: .infinity, alignment: .top)
         }
-    }
-
-    private func noteBox(title: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption).fontWeight(.semibold).foregroundStyle(.secondary)
-            ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.35))
-                if text.wrappedValue.isEmpty {
-                    Text("- 할 일 적기\n  Tab 들여쓰기 · - 글머리 · 1. 번호")
-                        .font(.system(size: 12)).foregroundStyle(.tertiary)
-                        .padding(8).allowsHitTesting(false)
-                }
-                MarkdownNoteEditor(text: text).padding(4)
-            }
-            .frame(minHeight: 150)
-        }
-        .frame(maxWidth: .infinity)
     }
 
     // ====================================================
@@ -461,6 +450,7 @@ struct DashboardView: View {
                               goalHours: $tracker.monthlyGoalHours, progress: monthProgressA,
                               range: 10...500, step: 5, unit: "월", reached: "달 목표 달성! 🏆")
             }
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 

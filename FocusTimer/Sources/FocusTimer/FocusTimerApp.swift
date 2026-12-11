@@ -102,7 +102,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 측정 중이었다면 지금까지의 구간을 저장하고 끝내요. (멈춤 상태면 아무 일 없음)
     func applicationWillTerminate(_ notification: Notification) {
         TimeTracker.shared.stop()
-        TimeTracker.shared.flushNotesNow()   // 디바운스 대기 중인 메모 확실히 저장
+        TimeTracker.shared.flushPlansNow()   // 디바운스 대기 중인 계획표 확실히 저장
     }
 
     // ── 자리 비움 → 5분 유예 후 자동 정지 ──────────────────

@@ -87,6 +87,23 @@ struct WorkSession: Identifiable, Codable, Hashable {
 }
 
 
+// ── 하루 계획표의 계획 하나 ─────────────────────────────────
+// "9시~11시: 회의 준비" 처럼, 1시간 칸 여러 개를 묶은 계획 한 조각(원의 부채꼴 하나).
+// 시(hour) 정수로만 저장해요: start 0…23, end 1…24 (end 시각은 미포함).
+struct PlanBlock: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var start: Int                 // 시작 칸 (0 = 0시)
+    var end: Int                   // 끝 칸 (미포함, 24 = 자정)
+    var note: String = ""          // 할 일 메모
+    var colorIndex: Int = 0        // TagStyle.palette 안의 색 번호
+
+    var range: Range<Int> { start..<end }
+    var hours: Int { end - start }
+    var color: Color { TagStyle.palette[abs(colorIndex) % TagStyle.palette.count] }
+    var timeLabel: String { "\(start)–\(end)시" }
+}
+
+
 // ── 해시태그 색 ─────────────────────────────────────────────
 // 태그 글자를 보고 '항상 같은 색'을 골라줘요(차트/점 색깔용).
 // (Swift의 hashValue는 실행마다 달라져서, 직접 안정적인 해시를 계산해요)

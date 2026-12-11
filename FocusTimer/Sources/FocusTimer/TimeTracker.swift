@@ -83,24 +83,22 @@ final class TimeTracker: ObservableObject {
         return name.isEmpty ? t : "\(name) \(t)"
     }
 
-    // ── 계획 메모 (Notion식 md) — 날짜별 / 주별로 따로 저장 ──
-    @Published var dailyNotes: [String: String] = [:] { didSet { scheduleNotesSave() } }
-    @Published var weeklyNotes: [String: String] = [:] { didSet { scheduleNotesSave() } }
-    private var notesSaveItem: DispatchWorkItem?
-    // 키 입력마다 딕셔너리 통째 인코딩+저장은 무거움 → 0.6초 디바운스로 모아서 저장.
-    private func scheduleNotesSave() {
-        notesSaveItem?.cancel()
+    // ── 하루 계획표 (0~24시, 1시간 칸) — 날짜별로 따로 저장 ──
+    @Published var dayPlans: [String: [PlanBlock]] = [:] { didSet { schedulePlansSave() } }
+    private var plansSaveItem: DispatchWorkItem?
+    // 메모 글자 입력마다 통째 인코딩+저장은 무거움 → 0.6초 디바운스로 모아서 저장.
+    private func schedulePlansSave() {
+        plansSaveItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated { self?.flushNotesNow() }
+            MainActor.assumeIsolated { self?.flushPlansNow() }
         }
-        notesSaveItem = item
+        plansSaveItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: item)
     }
-    // 대기 중인 메모를 즉시 디스크에 기록 (앱 종료 시 호출).
-    func flushNotesNow() {
-        notesSaveItem?.cancel(); notesSaveItem = nil
-        if let d = try? JSONEncoder().encode(dailyNotes) { UserDefaults.standard.set(d, forKey: "dailyNotes") }
-        if let d = try? JSONEncoder().encode(weeklyNotes) { UserDefaults.standard.set(d, forKey: "weeklyNotes") }
+    // 대기 중인 계획을 즉시 디스크에 기록 (앱 종료 시 호출).
+    func flushPlansNow() {
+        plansSaveItem?.cancel(); plansSaveItem = nil
+        if let d = try? JSONEncoder().encode(dayPlans) { UserDefaults.standard.set(d, forKey: "dayPlans") }
     }
 
     // 1초마다 신호를 주는 타이머 (메뉴바 시간을 실시간으로 흐르게 함)
@@ -178,10 +176,8 @@ final class TimeTracker: ObservableObject {
         if let iv = UserDefaults.standard.object(forKey: "focusCheckInterval") as? Int {
             focusCheckIntervalMinutes = iv
         }
-        if let d = UserDefaults.standard.data(forKey: "dailyNotes"),
-           let m = try? JSONDecoder().decode([String: String].self, from: d) { dailyNotes = m }
-        if let d = UserDefaults.standard.data(forKey: "weeklyNotes"),
-           let m = try? JSONDecoder().decode([String: String].self, from: d) { weeklyNotes = m }
+        if let d = UserDefaults.standard.data(forKey: "dayPlans"),
+           let m = try? JSONDecoder().decode([String: [PlanBlock]].self, from: d) { dayPlans = m }
         ddayLabel = UserDefaults.standard.string(forKey: "ddayLabel") ?? ""
         ddayDate = UserDefaults.standard.object(forKey: "ddayDate") as? Date
         unlocked = Set(UserDefaults.standard.array(forKey: "unlockedAchievements") as? [String] ?? [])
@@ -611,22 +607,81 @@ final class TimeTracker: ObservableObject {
         return true
     }
 
-    // ── 계획 메모 접근 (날짜/주별 키) ───────────────────────
-    private func noteDayKey(_ date: Date) -> String {
+    // ── 하루 계획표 조작 (칸 = 1시간, 같은 날 계획끼리는 안 겹쳐요) ──
+    private func planDayKey(_ date: Date) -> String {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
-    private func noteWeekKey(_ date: Date) -> String { noteDayKey(weekInterval(of: date).start) }
 
-    func dailyNote(for date: Date) -> String { dailyNotes[noteDayKey(date)] ?? "" }
-    func setDailyNote(_ text: String, for date: Date) {
-        let k = noteDayKey(date)
-        if text.isEmpty { dailyNotes[k] = nil } else { dailyNotes[k] = text }
+    // 그 날의 계획들 (시작 시각 순)
+    func plans(on date: Date) -> [PlanBlock] {
+        (dayPlans[planDayKey(date)] ?? []).sorted { $0.start < $1.start }
     }
-    func weeklyNote(for date: Date) -> String { weeklyNotes[noteWeekKey(date)] ?? "" }
-    func setWeeklyNote(_ text: String, for date: Date) {
-        let k = noteWeekKey(date)
-        if text.isEmpty { weeklyNotes[k] = nil } else { weeklyNotes[k] = text }
+    // 그 날 hour 칸을 차지한 계획 (없으면 nil)
+    func planBlock(at hour: Int, on date: Date) -> PlanBlock? {
+        dayPlans[planDayKey(date)]?.first { $0.range.contains(hour) }
+    }
+    // 그 날 계획된 총 시간(칸 수)
+    func plannedHours(on date: Date) -> Int {
+        (dayPlans[planDayKey(date)] ?? []).reduce(0) { $0 + $1.hours }
+    }
+
+    // 새 계획에 쓸 색 번호: 바로 옆에 붙은 계획과는 다른 색으로.
+    func nextPlanColorIndex(for hours: Range<Int>, on date: Date) -> Int {
+        let list = dayPlans[planDayKey(date)] ?? []
+        let n = TagStyle.palette.count
+        let neighbors = Set(list.filter { $0.end == hours.lowerBound || $0.start == hours.upperBound }
+                                .map(\.colorIndex))
+        let first = list.count % n
+        return (0..<n).map { (first + $0) % n }.first { !neighbors.contains($0) } ?? first
+    }
+
+    // 빈 칸들(hours)에 새 계획을 만들어요. 이미 찬 칸과 겹치면 안 만들고 nil.
+    @discardableResult
+    func addPlan(_ hours: Range<Int>, on date: Date) -> UUID? {
+        guard !hours.isEmpty, hours.lowerBound >= 0, hours.upperBound <= 24 else { return nil }
+        let k = planDayKey(date)
+        var list = dayPlans[k] ?? []
+        guard !list.contains(where: { $0.range.overlaps(hours) }) else { return nil }
+        let block = PlanBlock(start: hours.lowerBound, end: hours.upperBound,
+                              colorIndex: nextPlanColorIndex(for: hours, on: date))
+        list.append(block)
+        dayPlans[k] = list
+        return block.id
+    }
+
+    // 칸들(hours)의 계획을 지워요(해제). 계획 가운데를 지우면 둘로 나뉘고, 메모는 양쪽에 남아요.
+    func clearPlanHours(_ hours: Range<Int>, on date: Date) {
+        let k = planDayKey(date)
+        guard let list = dayPlans[k] else { return }
+        var out: [PlanBlock] = []
+        for b in list {
+            guard b.range.overlaps(hours) else { out.append(b); continue }
+            if b.start < hours.lowerBound {            // 앞쪽 남는 부분 (원래 id 유지)
+                var head = b; head.end = hours.lowerBound
+                out.append(head)
+            }
+            if b.end > hours.upperBound {              // 뒤쪽 남는 부분
+                var tail = b; tail.start = hours.upperBound
+                if b.start < hours.lowerBound { tail.id = UUID() }   // 둘로 나뉘면 뒤쪽은 새 id
+                out.append(tail)
+            }
+        }
+        dayPlans[k] = out.isEmpty ? nil : out
+    }
+
+    // 계획 하나를 통째로 삭제
+    func deletePlan(_ id: UUID, on date: Date) {
+        let k = planDayKey(date)
+        dayPlans[k]?.removeAll { $0.id == id }
+        if dayPlans[k]?.isEmpty == true { dayPlans[k] = nil }
+    }
+
+    // 계획의 할 일 메모 고치기
+    func setPlanNote(_ note: String, for id: UUID, on date: Date) {
+        let k = planDayKey(date)
+        guard let i = dayPlans[k]?.firstIndex(where: { $0.id == id }) else { return }
+        dayPlans[k]?[i].note = note
     }
 
     // ── 나의 집중 패턴: [요일(월=0…일=6)][시(0…23)] 총 작업 초 ──
